@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Écran AG – AUNL</title>
+<link rel="stylesheet" href="style.css">
+<style>
+body{background:#0b2a4a;color:#fff}
+.wrap{display:grid;grid-template-columns:minmax(320px,42vw) 1fr;gap:4vw;padding:4vh 4vw;min-height:100vh;align-items:center}
+.qr{background:#fff;border-radius:24px;padding:3vh;text-align:center;color:#0b2a4a}
+.qr svg,.qr img{width:100%;height:auto;display:block}
+.qr .u{font-size:2.2vh;margin-top:1.5vh;font-weight:600}
+h1{font-size:4.5vh;margin:0 0 2vh}
+.stat{display:flex;gap:3vw;margin:2vh 0 4vh}
+.stat div{font-size:2.2vh;opacity:.85}.stat b{display:block;font-size:6vh;opacity:1}
+.q{background:rgba(255,255,255,.08);border-radius:18px;padding:3vh}
+.q h2{font-size:4vh;margin:0 0 1.5vh}
+.big{font-size:3vh}
+.res-l{font-size:3vh}.res-b{height:2.2vh;background:rgba(255,255,255,.15)}.res-b>div{background:#fff}
+.login{max-width:420px;margin:20vh auto;color:#14202c}
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js" integrity="sha384-8FWZA6BGMXhsfO+BLtrJK0We6gg5o1JyO8xQm6peWDEUs17ACA5ziE/NIAkl9z2k" crossorigin="anonymous"></script>
+<script src="common.js"></script>
+<script>
+const SS = store('session');
+let cle = SS.get('ag_cle', '');
+let code = '', derniereQr = 0;
+
+function login(err) {
+  document.getElementById('root').innerHTML = `<div class="card login"><h2>Écran de l'AG</h2>
+    <label>Clé bureau</label><input id="k" autocomplete="off"><button class="full" style="margin-top:12px" id="b">Afficher</button>
+    ${err ? `<div class="err">${esc(err)}</div>` : ''}</div>`;
+  document.getElementById('b').onclick = () => { cle = document.getElementById('k').value.trim(); SS.set('ag_cle', cle); tick(true); };
+}
+
+function qrSvg(url) {
+  const q = qrcode(0, 'M'); q.addData(url); q.make();
+  return q.createSvgTag({ cellSize: 8, margin: 2, scalable: true });
+}
+
+async function tick(force) {
+  if (!cle) return login();
+  let e;
+  try {
+    if (force || Date.now() - derniereQr > 20000) { code = await rpc('ag_code_seance', { p_cle: cle }); derniereQr = Date.now(); }
+    e = await rpc('ag_bureau_etat', { p_cle: cle });
+  } catch (err) { if (/Clé/.test(err.message)) { SS.del('ag_cle'); cle=''; return login(err.message); } return; }
+  const url = new URL('./', location.href).href + '?s=' + code;
+  const ouverte = e.questions.find(q => q.statut === 'ouvert');
+  const closes = e.questions.filter(q => q.statut === 'clos');
+  const derniere = closes[closes.length - 1];
+  let droite = `<h1>${esc(e.config.nom_ag)}</h1>
+    <div class="stat"><div><b>${e.presents}</b>présents</div><div><b>${e.representes}</b>représentés</div><div><b>${e.voix_totales}</b>voix</div></div>`;
+  if (ouverte) {
+    droite += `<div class="q"><div class="big" style="opacity:.8">Vote en cours</div><h2>${esc(ouverte.titre)}</h2>
+      <div class="big"><b>${ouverte.voix_exprimees}</b> / ${e.voix_totales} voix exprimées · ${ouverte.votants} bulletins</div></div>`;
+  } else if (derniere) {
+    droite += `<div class="q"><div class="big" style="opacity:.8">Résultat</div><h2>${esc(derniere.titre)}</h2>
+      <div class="big" style="opacity:.8">${derniere.voix_exprimees} voix exprimées</div>${barres(derniere.resultats, derniere.voix_exprimees)}</div>`;
+  } else {
+    droite += `<div class="q big">Scannez le QR code pour émarger.<br>Gardez ensuite la page ouverte : les votes s'afficheront sur votre téléphone.</div>`;
+  }
+  document.getElementById('root').innerHTML = `<div class="wrap">
+    <div class="qr">${qrSvg(url)}<div class="u">Scannez pour émarger et voter</div></div>
+    <div>${droite}</div></div>`;
+}
+
+tick(true);
+setInterval(tick, 3000);
+</script>
+</body>
+</html>

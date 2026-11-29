@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Vote AG – AUNL</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header><h1 id="titre">Vote AG – AUNL</h1><span class="tag">Vote anonyme</span></header>
+<main id="app"><div class="card muted">Chargement…</div></main>
+<script src="common.js"></script>
+<script>
+const LS = store('local');
+const params = new URLSearchParams(location.search);
+let code = params.get('s');
+let jetons = LS.get('ag_jetons', []);           // [{t, prenom, voix}]
+let modeEmargement = false;
+let etat = null, rendu = '', selections = {}, messages = {};
+
+function app(html) { document.getElementById('app').innerHTML = html; }
+
+// ---------- Émargement ----------
+function vueEmargement(err) {
+  const autre = jetons.length > 0;
+  app(`
+  <div class="card">
+    <h2>${autre ? 'Émarger une autre personne' : 'Émargement'}</h2>
+    <p class="muted">Vos nom et date de naissance servent uniquement à vérifier que vous êtes sur la liste des votants. <b>Votre vote reste anonyme</b> : il n'est jamais relié à votre nom.</p>
+    <label>Nom de famille</label><input id="nom" autocomplete="family-name" autocapitalize="characters">
+    <label>Date de naissance</label><input id="ddn" type="date">
+    <label style="display:flex;gap:8px;align-items:center;color:#14202c;margin-top:16px"><input type="checkbox" id="aproc" style="width:auto"> J'ai des procurations</label>
+    <div id="procs" style="display:none">
+      <p class="muted small">3 procurations maximum. Remettez les procurations signées au bureau.</p>
+      ${[0,1,2].map(i => `<div class="row" style="margin-top:6px"><input id="pn${i}" placeholder="Nom du mandant ${i+1}"><input id="pp${i}" placeholder="Prénom"></div>`).join('')}
+    </div>
+    ${err ? `<div class="err">${esc(err)}</div>` : ''}
+    <button class="full" style="margin-top:16px" id="go">Émarger et recevoir mon droit de vote</button>
+    ${autre ? `<button class="sec full" style="margin-top:8px" id="annul">Retour au vote</button>` : ''}
+  </div>`);
+  document.getElementById('aproc').onchange = e => document.getElementById('procs').style.display = e.target.checked ? '' : 'none';
+  document.getElementById('go').onclick = emarger;
+  if (autre) document.getElementById('annul').onclick = () => { modeEmargement = false; rendu = ''; tick(); };
+}
+
+async function emarger() {
+  const nom = document.getElementById('nom').value.trim();
+  const ddn = document.getElementById('ddn').value;
+  if (!nom || !ddn) return vueEmargement('Renseignez votre nom et votre date de naissance.');
+  const mandants = [];
+  if (document.getElementById('aproc').checked) {
+    for (const i of [0,1,2]) {
+      const n = document.getElementById('pn'+i).value.trim(), p = document.getElementById('pp'+i).value.trim();
+      if (n || p) { if (!n || !p) return vueEmargement('Procuration : indiquez le nom ET le prénom.'); mandants.push({ nom: n, prenom: p }); }
+    }
+  }
+  const b = document.getElementById('go'); b.disabled = true; b.textContent = 'Vérification…';
+  try {
+    const r = await rpc('ag_emarger', { p_code: code, p_nom: nom, p_ddn: ddn, p_mandants: mandants });
+    jetons.push({ t: r.jeton, prenom: r.prenom, voix: r.voix, procs: r.procurations });
+    LS.set('ag_jetons', jetons);
+    modeEmargement = false; rendu = '';
+    messages['_emarge'] = `Bienvenue ${r.prenom} ! Vous portez ${r.voix} voix${r.procurations.length ? ' (dont procuration de ' + r.procurations.join(', ') + ')' : ''}.`;
+    tick();
+  } catch (e) { vueEmargement(e.message); }
+}
+
+// ---------- Vote ----------
+async function tick() {
+  if (modeEmargement) return;
+  if (!jetons.length) {
+    if (code) return vueEmargement();
+    return app(`<div class="card"><h2>Bienvenue</h2><p>Pour voter, scannez le <b>QR code affiché dans la salle</b>.</p></div>`);
+  }
+  try {
+    etat = await rpc('ag_etat', { p_jetons: jetons.map(j => j.t) });
+  } catch (e) { return; }
+  if (etat.nom_ag) document.getElementById('titre').textContent = etat.nom_ag;
+  // jetons supprimés (réinitialisation par le bureau)
+  const valides = new Set(etat.jetons_valides);
+  if (valides.size !== jetons.length) { jetons = jetons.filter(j => valides.has(j.t)); LS.set('ag_jetons', jetons); if (!jetons.length) { rendu=''; return tick(); } }
+  const q = etat.question;
+  const cle = JSON.stringify([q && q.id, q && q.deja_vote, etat.clos.map(c => c.id), jetons.length, messages]);
+  if (cle === rendu) return;
+  rendu = cle;
+  vueVote();
+}
+
+async function sha256(t) {
+  const b = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(t));
+  return [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join('');
+}
+
+async function vueVote() {
+  const q = etat.question;
+  const hashes = await Promise.all(jetons.map(j => sha256(j.t)));
+  let html = '';
+  if (messages['_emarge']) html += `<div class="ok" style="margin:0 0 14px">${esc(messages['_emarge'])}</div>`;
+  if (!q) {
+    html += `<div class="card"><h2>En attente du prochain vote</h2><p class="muted">Gardez cette page ouverte : la question s'affichera automatiquement.</p>
+      ${jetons.map(j => `<span class="pill">${esc(j.prenom)} · ${j.voix} voix</span> `).join('')}</div>`;
+  } else {
+    jetons.forEach((j, k) => {
+      const vote = (q.deja_vote || []).includes(hashes[k]);
+      const sel = selections[q.id + ':' + k] || [];
+      const multi = q.type === 'liste';
+      html += `<div class="card">
+        <div class="muted small">${jetons.length > 1 ? 'Bulletin de ' + esc(j.prenom) + ' · ' : ''}${j.voix} voix</div>
+        <h2 style="font-size:19px;margin-top:4px">${esc(q.titre)}</h2>
+        ${multi ? `<p class="muted small">Jusqu'à ${q.max_choix} choix</p>` : ''}
+        ${q.choix.map((c, i) => `<label class="choix ${sel.includes(i) ? 'sel' : ''}" data-k="${k}" data-i="${i}">
+            <input type="${multi ? 'checkbox' : 'radio'}" ${sel.includes(i) ? 'checked' : ''}> ${esc(c)}</label>`).join('')}
+        ${messages[q.id + ':' + k] ? `<div class="${messages[q.id + ':' + k].ok ? 'ok' : 'err'}">${esc(messages[q.id + ':' + k].t)}</div>` : ''}
+        <button class="full ${vote ? 'sec' : ''}" style="margin-top:10px" data-voter="${k}" ${sel.length ? '' : 'disabled'}>${vote ? 'Modifier mon vote' : 'Voter'}</button>
+        ${vote ? `<p class="muted small" style="margin:8px 0 0">✓ Vote enregistré. Vous pouvez le modifier tant que le vote est ouvert.</p>` : ''}
+      </div>`;
+    });
+  }
+  if (etat.clos.length) {
+    html += `<div class="card"><h2>Résultats</h2>` + etat.clos.slice().reverse().map(c =>
+      `<div style="margin-bottom:14px"><b>${esc(c.titre)}</b><div class="muted small">${c.voix_exprimees} voix exprimées</div>${barres(c.resultats, c.voix_exprimees)}</div>`).join('') + `</div>`;
+  }
+  if (code) html += `<button class="sec full" id="autre">+ Émarger une autre personne sur ce téléphone</button>`;
+  app(html);
+  document.querySelectorAll('.choix').forEach(el => el.onclick = ev => {
+    ev.preventDefault();
+    const k = +el.dataset.k, i = +el.dataset.i, key = q.id + ':' + k;
+    let s = selections[key] || [];
+    if (q.type === 'liste') {
+      if (s.includes(i)) s = s.filter(x => x !== i);
+      else if (s.length < q.max_choix) s = [...s, i];
+    } else s = [i];
+    selections[key] = s; delete messages[key]; vueVote();
+  });
+  document.querySelectorAll('[data-voter]').forEach(b => b.onclick = async () => {
+    const k = +b.dataset.voter, key = q.id + ':' + k;
+    b.disabled = true;
+    try {
+      await rpc('ag_voter', { p_jeton: jetons[k].t, p_question: q.id, p_choix: selections[key] || [] });
+      messages[key] = { ok: true, t: 'Vote enregistré.' };
+    } catch (e) { messages[key] = { ok: false, t: e.message }; }
+    delete messages['_emarge'];
+    rendu = ''; tick();
+  });
+  const a = document.getElementById('autre');
+  if (a) a.onclick = () => { modeEmargement = true; vueEmargement(); };
+}
+
+tick();
+setInterval(tick, 2500);
+</script>
+</body>
+</html>

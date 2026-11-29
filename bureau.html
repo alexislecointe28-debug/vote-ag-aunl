@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Bureau AG – AUNL</title>
+<link rel="stylesheet" href="style.css">
+<style>main{max-width:900px}.qrow{border:1px solid var(--bord);border-radius:10px;padding:12px;margin:8px 0}.qrow .row{flex-wrap:wrap}.qrow button{flex:0 0 auto;padding:8px 12px}.st-ouvert{background:#e8f6ee;border-color:#9fd3b4}</style>
+</head>
+<body>
+<header><h1>Bureau – Vote AG</h1><span class="tag"><a href="ecran" target="_blank" style="color:#fff">Ouvrir l'écran ↗</a></span></header>
+<main id="app"></main>
+<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.mini.min.js" integrity="sha384-6fBkVFQw1YKyYpZpKf7bguegzeJqso45fTePEWGNuVaGy70fxEhICA/yswrPjW4+" crossorigin="anonymous"></script>
+<script src="common.js"></script>
+<script>
+const SS = store('session');
+let cle = SS.get('ag_cle', '');
+let E = null, flash = {}, edition = null;
+
+function app(h) { document.getElementById('app').innerHTML = h; }
+function f(k) { return flash[k] ? `<div class="${flash[k].ok ? 'ok' : 'err'}">${esc(flash[k].t)}</div>` : ''; }
+async function act(k, fn) { try { const r = await fn(); flash[k] = { ok: true, t: typeof r === 'string' ? r : 'Enregistré.' }; } catch (e) { flash[k] = { ok: false, t: e.message }; } await charger(); }
+
+function login(err) {
+  app(`<div class="card" style="max-width:420px;margin:40px auto"><h2>Accès bureau</h2>
+    <label>Clé bureau</label><input id="k" autocomplete="off"><button class="full" style="margin-top:12px" id="b">Entrer</button>${err ? `<div class="err">${esc(err)}</div>` : ''}</div>`);
+  document.getElementById('b').onclick = () => { cle = document.getElementById('k').value.trim(); SS.set('ag_cle', cle); charger(); };
+}
+
+async function charger() {
+  if (!cle) return login();
+  try { E = await rpc('ag_bureau_etat', { p_cle: cle }); }
+  catch (e) { if (/Clé/.test(e.message)) { SS.del('ag_cle'); cle = ''; return login(e.message); } flash.g = { ok: false, t: e.message }; }
+  rendre();
+}
+
+function rendre() {
+  const c = E.config;
+  const ouverte = E.questions.find(q => q.statut === 'ouvert');
+  app(`
+  ${f('g')}
+  <div class="card"><h2>Situation</h2>
+    <table><tr><th>Inscrits (votants possibles)</th><th>Présents</th><th>Représentés</th><th>Voix totales</th><th>Quorum (¼ des inscrits)</th></tr>
+    <tr><td>${E.inscrits}</td><td>${E.presents}</td><td>${E.representes}</td><td><b>${E.voix_totales}</b></td>
+    <td>${Math.ceil(E.inscrits / 4)} ${E.presents + E.representes >= Math.ceil(E.inscrits / 4) ? '✅ atteint' : '❌ non atteint'}</td></tr></table>
+    <p class="muted small" style="margin-bottom:0">Quorum calculé sur présents + représentés : à vérifier selon les statuts.</p>
+  </div>
+
+  <div class="card"><h2>1. Paramètres</h2>
+    <div class="row"><div><label>Nom de l'AG</label><input id="nomag" value="${esc(c.nom_ag)}"></div>
+    <div><label>Date de l'AG</label><input id="dateag" type="date" value="${c.date_ag || ''}"></div></div>
+    <button style="margin-top:10px" id="savecfg">Enregistrer</button>${f('cfg')}
+  </div>
+
+  <div class="card"><h2>2. Liste des votants</h2>
+    <p class="muted">Importer le <b>Fichier Licenciés</b> (.xlsx, onglet LICENCES). Seuls nom, prénom, date de naissance et n° adhérent sont envoyés, et seulement pour les ${c.age_min} ans et plus à la date de l'AG. L'import remplace la liste précédente (impossible une fois l'émargement commencé).</p>
+    <input type="file" id="fic" accept=".xlsx,.xls,.csv"><div id="apercu"></div>${f('imp')}
+    <details style="margin-top:12px"><summary class="muted">Ajouter un votant à la main</summary>
+      <div class="row"><input id="an" placeholder="Nom"><input id="ap" placeholder="Prénom"><input id="ad" type="date"></div>
+      <button style="margin-top:8px" id="ajout">Ajouter</button>${f('aj')}</details>
+  </div>
+
+  <div class="card"><h2>3. Questions</h2>
+    ${E.questions.map(q => `<div class="qrow ${q.statut === 'ouvert' ? 'st-ouvert' : ''}">
+      <div class="row"><div style="flex:3"><b>${esc(q.titre)}</b> <span class="pill">${q.statut === 'ouvert' ? '🟢 vote ouvert' : q.statut === 'clos' ? 'clos' : 'brouillon'}</span>
+        <div class="muted small">${q.type === 'liste' ? `Élection · ${q.max_choix} choix max · ` : ''}${q.choix.map(esc).join(' / ')}</div></div>
+        ${q.statut !== 'ouvert' ? `<button class="vert" data-open="${q.id}">${q.statut === 'clos' ? 'Rouvrir' : 'Ouvrir le vote'}</button>` : `<button class="rouge" data-close="${q.id}">Clore le vote</button>`}
+        ${q.statut === 'brouillon' ? `<button class="sec" data-edit="${q.id}">Modifier</button><button class="sec" data-del="${q.id}">Suppr.</button>` : ''}
+      </div>
+      ${q.statut !== 'brouillon' ? `<div class="muted small" style="margin-top:6px">${q.votants} bulletins · ${q.voix_exprimees} / ${E.voix_totales} voix exprimées</div>` : ''}
+      ${q.statut === 'clos' ? barres(q.resultats, q.voix_exprimees) : ''}
+    </div>`).join('') || '<p class="muted">Aucune question.</p>'}
+    ${f('q')}
+    <div class="qrow"><b>${edition ? 'Modifier la question' : 'Nouvelle question'}</b>
+      <label>Intitulé</label><input id="qt" placeholder="Approbation du rapport moral">
+      <div class="row"><div><label>Type</label><select id="qty"><option value="oui_non">Pour / Contre / Abstention</option><option value="liste">Élection (liste de candidats)</option></select></div>
+      <div><label>Nb de choix max (élection)</label><input id="qm" type="number" min="1" value="1"></div>
+      <div><label>Ordre</label><input id="qo" type="number" value="${E.questions.length + 1}"></div></div>
+      <div id="zc" style="display:none"><label>Candidats (un par ligne)</label><textarea id="qc"></textarea></div>
+      <button style="margin-top:10px" id="qsave">${edition ? 'Enregistrer' : 'Ajouter'}</button> ${edition ? '<button class="sec" id="qannul">Annuler</button>' : ''}
+    </div>
+  </div>
+
+  <div class="card"><h2>4. Émargements (${E.emargements.length})</h2>
+    <table><tr><th>Nom</th><th>Prénom</th><th>Voix</th><th>Procurations reçues</th></tr>
+    ${E.emargements.map(e => `<tr><td>${esc(e.nom)}</td><td>${esc(e.prenom)}</td><td>${e.voix}</td><td>${e.procurations.map(esc).join(', ')}</td></tr>`).join('')}</table>
+    <button class="sec" style="margin-top:10px" id="csv">Exporter émargements + résultats (CSV pour le PV)</button>
+  </div>
+
+  <div class="card"><h2>Réinitialiser</h2>
+    <p class="muted small">« Remise à zéro » efface émargements, jetons et votes (garde la liste et les questions). Utile après un test.</p>
+    <button class="sec" id="raz">Remise à zéro (test)</button> <button class="rouge" id="raztout">Tout effacer</button>${f('raz')}
+  </div>`);
+
+  // liaisons
+  document.getElementById('savecfg').onclick = () => act('cfg', () => rpc('ag_config_maj', { p_cle: cle, p_nom: val('nomag'), p_date: val('dateag') || null }));
+  document.getElementById('fic').onchange = lireFichier;
+  document.getElementById('ajout').onclick = () => act('aj', () => rpc('ag_ajouter_electeur', { p_cle: cle, p_nom: val('an'), p_prenom: val('ap'), p_ddn: val('ad') }));
+  document.querySelectorAll('[data-open]').forEach(b => b.onclick = () => act('q', () => rpc('ag_question_statut', { p_cle: cle, p_id: +b.dataset.open, p_statut: 'ouvert' })));
+  document.querySelectorAll('[data-close]').forEach(b => b.onclick = () => act('q', () => rpc('ag_question_statut', { p_cle: cle, p_id: +b.dataset.close, p_statut: 'clos' })));
+  document.querySelectorAll('[data-del]').forEach(b => b.onclick = () => act('q', () => rpc('ag_question_supprimer', { p_cle: cle, p_id: +b.dataset.del })));
+  document.querySelectorAll('[data-edit]').forEach(b => b.onclick = () => { edition = +b.dataset.edit; rendre(); });
+  const ty = document.getElementById('qty');
+  ty.onchange = () => document.getElementById('zc').style.display = ty.value === 'liste' ? '' : 'none';
+  if (edition) {
+    const q = E.questions.find(x => x.id === edition);
+    if (q) { setv('qt', q.titre); ty.value = q.type; setv('qm', q.max_choix); setv('qo', q.ordre); setv('qc', q.choix.join('\n')); ty.onchange(); }
+    document.getElementById('qannul').onclick = () => { edition = null; rendre(); };
+  }
+  document.getElementById('qsave').onclick = () => {
+    const type = ty.value;
+    const choix = type === 'liste' ? val('qc').split('\n').map(s => s.trim()).filter(Boolean) : ['Pour', 'Contre', 'Abstention'];
+    if (!val('qt')) { flash.q = { ok: false, t: 'Intitulé manquant' }; return rendre(); }
+    if (type === 'liste' && choix.length < 1) { flash.q = { ok: false, t: 'Ajoutez au moins un candidat' }; return rendre(); }
+    const id = edition; edition = null;
+    act('q', () => rpc('ag_question_enregistrer', { p_cle: cle, p_id: id, p_titre: val('qt'), p_type: type, p_choix: choix, p_max: type === 'liste' ? +val('qm') || 1 : 1, p_ordre: +val('qo') || 0 }));
+  };
+  document.getElementById('csv').onclick = exporter;
+  document.getElementById('raz').onclick = () => confirmer('raz', false);
+  document.getElementById('raztout').onclick = () => confirmer('raz', true);
+}
+
+function val(id) { const el = document.getElementById(id); return el ? el.value.trim() : undefined; }
+function setv(id, v) { const el = document.getElementById(id); if (el) el.value = v; }
+
+let attente = null;
+function confirmer(k, tout) {
+  const key = tout ? 'tout' : 'raz';
+  if (attente !== key) { attente = key; flash.raz = { ok: false, t: `Cliquez une 2e fois sur « ${tout ? 'Tout effacer' : 'Remise à zéro'} » pour confirmer.` }; setTimeout(() => attente = null, 8000); return rendre(); }
+  attente = null;
+  act('raz', () => rpc('ag_reinitialiser', { p_cle: cle, p_tout: tout }));
+}
+
+// ---------- Import du fichier licenciés ----------
+function norm(s) { return String(s ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z]/g, ''); }
+function serialVersDate(v) {
+  if (v == null || v === '') return null;
+  if (typeof v === 'number') { const d = new Date(Date.UTC(1899, 11, 30) + Math.round(v) * 864e5); return d.toISOString().slice(0, 10); }
+  const s = String(v).trim();
+  let m = s.match(/^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{4})$/);
+  if (m) return `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;
+  m = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  return m ? `${m[1]}-${m[2]}-${m[3]}` : null;
+}
+let lignesImport = [];
+async function lireFichier(ev) {
+  const file = ev.target.files[0]; if (!file) return;
+  const ap = document.getElementById('apercu');
+  if (!E.config.date_ag) { ap.innerHTML = `<div class="err">Renseignez d'abord la date de l'AG (étape 1).</div>`; return; }
+  try {
+    const wb = XLSX.read(await file.arrayBuffer(), { type: 'array' });
+    const nomFeuille = wb.SheetNames.find(n => norm(n) === 'licences') || wb.SheetNames[0];
+    const rows = XLSX.utils.sheet_to_json(wb.Sheets[nomFeuille], { header: 1, raw: true, defval: '' });
+    const hi = rows.findIndex(r => r.some(c => norm(c) === 'nom') && r.some(c => norm(c).includes('naissance')));
+    if (hi < 0) throw new Error('Colonnes « Nom » et « Date naissance » introuvables');
+    const h = rows[hi].map(norm);
+    const iN = h.indexOf('nom'), iP = h.indexOf('prenom'), iD = h.findIndex(x => x.includes('naissance')), iA = h.findIndex(x => x.includes('adherent') && x.startsWith('n'));
+    const limite = new Date(E.config.date_ag); limite.setFullYear(limite.getFullYear() - E.config.age_min);
+    const lim = limite.toISOString().slice(0, 10);
+    const toutes = rows.slice(hi + 1).filter(r => String(r[iN]).trim());
+    const sansDate = toutes.filter(r => !serialVersDate(r[iD]));
+    lignesImport = toutes.map(r => ({ nom: String(r[iN]).trim(), prenom: String(r[iP] ?? '').trim(), date_naissance: serialVersDate(r[iD]), no_adherent: iA >= 0 ? String(r[iA] ?? '').trim() : '' }))
+      .filter(r => r.date_naissance && r.date_naissance <= lim);
+    ap.innerHTML = `<div class="ok">Onglet « ${esc(nomFeuille)} » : ${toutes.length} adhérents, <b>${lignesImport.length} votants</b> (${E.config.age_min} ans et plus au ${E.config.date_ag}).
+      ${sansDate.length ? `<br>⚠️ ${sansDate.length} sans date de naissance valide, non importés (à ajouter à la main si besoin) : ${sansDate.map(r => esc(r[iP] + ' ' + r[iN])).join(', ')}` : ''}</div>
+      <button style="margin-top:8px" id="envoi">Importer ${lignesImport.length} votants</button>`;
+    document.getElementById('envoi').onclick = () => act('imp', async () => { const r = await rpc('ag_importer', { p_cle: cle, p_rows: lignesImport }); return `${r.importes} votants importés.`; });
+  } catch (e) { ap.innerHTML = `<div class="err">${esc(e.message)}</div>`; }
+}
+
+// ---------- Export ----------
+function exporter() {
+  const L = [['Émargements'], ['Nom', 'Prénom', 'Voix', 'Procurations reçues']];
+  E.emargements.forEach(e => L.push([e.nom, e.prenom, e.voix, e.procurations.join(' ; ')]));
+  L.push([], ['Présents', E.presents], ['Représentés', E.representes], ['Voix totales', E.voix_totales], [], ['Résultats']);
+  E.questions.filter(q => q.statut === 'clos').forEach(q => {
+    L.push([q.titre], ['Bulletins', q.votants], ['Voix exprimées', q.voix_exprimees]);
+    q.resultats.forEach(r => L.push([r.choix, r.voix]));
+    L.push([]);
+  });
+  const csv = '﻿' + L.map(r => r.map(c => `"${String(c ?? '').replace(/"/g, '""')}"`).join(';')).join('\n');
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+  a.download = `AG-${E.config.date_ag || 'resultats'}.csv`; a.click();
+}
+
+charger();
+// rafraîchissement auto, sauf pendant une saisie
+function occupe() {
+  const a = document.activeElement;
+  if (a && ['INPUT', 'TEXTAREA', 'SELECT'].includes(a.tagName)) return true;
+  if (edition || (document.getElementById('apercu') || {}).innerHTML) return true;
+  return ['qt', 'qc', 'an', 'ap', 'ad'].some(id => val(id));
+}
+setInterval(() => { if (cle && E && !occupe()) charger(); }, 5000);
+</script>
+</body>
+</html>
